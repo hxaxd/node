@@ -1910,9 +1910,9 @@ static void RmSync(const FunctionCallbackInfo<Value>& args) {
     return;
   }
 
-  int maxRetries = args[1].As<Int32>()->Value();
-  int recursive = args[2]->IsTrue();
-  int retryDelay = args[3].As<Int32>()->Value();
+  const uint32_t max_retries = args[1].As<v8::Uint32>()->Value();
+  const bool recursive = args[2]->IsTrue();
+  const uint64_t retry_delay = args[3].As<Int32>()->Value();
 
   if (recursive &&
       file_status.type() == std::filesystem::file_type::directory &&
@@ -1948,12 +1948,11 @@ static void RmSync(const FunctionCallbackInfo<Value>& args) {
             error == std::errc::operation_not_permitted);
   };
 
-  int i = 1;
 #ifdef _WIN32
   bool cleared_readonly = false;
 #endif
 
-  while (maxRetries >= 0) {
+  for (uint32_t retries = 0;; ++retries) {
     if (recursive) {
       std::filesystem::remove_all(file_path, error);
     } else {
@@ -1978,21 +1977,18 @@ static void RmSync(const FunctionCallbackInfo<Value>& args) {
 
     if (!error || error == std::errc::no_such_file_or_directory) {
       return;
-    } else if (!can_omit_error(error)) {
+    }
+    if (!recursive || retries == max_retries || !can_omit_error(error)) {
       break;
     }
 
-    if (retryDelay > 0) {
-#ifdef _WIN32
-      // No conversion needed: Sleep() takes milliseconds.
-      Sleep(i * retryDelay);
-#else
-      // sleep() takes seconds, so convert the millisecond delay.
-      sleep(i * retryDelay / 1000);
-#endif
+    // uv_sleep takes an unsigned int, and UINT32_MAX means INFINITE on Windows.
+    uint64_t delay = (retries + 1) * retry_delay;
+    while (delay > 0) {
+      const auto chunk = std::min<uint64_t>(delay, INT32_MAX);
+      uv_sleep(static_cast<unsigned int>(chunk));
+      delay -= chunk;
     }
-    maxRetries--;
-    i++;
   }
 
   // On Windows path::c_str() returns wide char, convert to std::string first.
